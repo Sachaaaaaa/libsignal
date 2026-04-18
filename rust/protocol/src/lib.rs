@@ -63,6 +63,8 @@ pub use protocol::{
 pub use ratchet::{
     AliceSignalProtocolParameters, BobSignalProtocolParameters, initialize_alice_session_record,
     initialize_bob_session_record,
+    initialize_hybrid_alice_session_record, 
+    initialize_hybrid_bob_session_record,
 };
 pub use sealed_sender::{
     ContentHint, SealedSenderDecryptionResult, SealedSenderV2SentMessage,

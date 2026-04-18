@@ -226,3 +226,81 @@ pub fn initialize_bob_session_record(
 ) -> Result<SessionRecord> {
     Ok(SessionRecord::new(initialize_bob_session(parameters)?))
 }
+
+// --- AJOUT POUR LE PROTOCOLE HYBRIDE (SAS+KEM) ---
+
+pub fn initialize_hybrid_alice_session_record<R: Rng + CryptoRng>(
+    our_identity: &crate::IdentityKey,
+    their_identity: &crate::IdentityKey,
+    shared_secret: &[u8],                 // Ton secret hybride SK
+    alice_base_key: &crate::PublicKey,    // Ta clé éphémère dh_pk_a
+    their_ratchet_key: &crate::PublicKey, // La clé éphémère de Bob dh_pk_b
+    mut csprng: &mut R,
+) -> Result<SessionRecord> {
+    // 1. KDF Officiel de Signal : on dérive les clés à partir de ton secret
+    let (root_key, chain_key, pqr_key) = derive_keys(shared_secret); //
+
+    // 2. Initialisation du cliquet Post-Quantum (spqr) interne
+    let self_session = our_identity == their_identity;
+    let pqr_state = spqr::initial_state(spqr::Params {
+        auth_key: &pqr_key,
+        version: spqr::Version::V1,
+        direction: spqr::Direction::A2B,
+        min_version: spqr::Version::V1,
+        chain_params: spqr_chain_params(self_session), //
+    }).map_err(|e| SignalProtocolError::InvalidArgument(format!("Erreur SPQR: {e}")))?;
+
+    // 3. Cliquet Asymétrique : Démarrage de la chaîne d'envoi d'Alice
+    // C'est ce qui manquait tout à l'heure ("missing sender chain") !
+    let sending_ratchet_key = KeyPair::generate(&mut csprng);
+    let (sending_chain_root_key, sending_chain_chain_key) = root_key.create_chain(
+        their_ratchet_key,
+        &sending_ratchet_key.private_key,
+    )?; //
+
+    // 4. Création de l'état de session final (Version 4 actuelle)
+    let session = SessionState::new(
+        CIPHERTEXT_MESSAGE_CURRENT_VERSION, //
+        our_identity, 
+        their_identity,
+        &sending_chain_root_key,
+        alice_base_key,
+        pqr_state,
+    )
+    .with_receiver_chain(their_ratchet_key, &chain_key)
+    .with_sender_chain(&sending_ratchet_key, &sending_chain_chain_key); //
+
+    // 5. On emballe l'état dans un record
+    Ok(SessionRecord::new(session)) //
+}
+pub fn initialize_hybrid_bob_session_record(
+    our_identity: &crate::IdentityKey,
+    their_identity: &crate::IdentityKey,
+    shared_secret: &[u8],
+    alice_base_key: &crate::PublicKey,
+    our_ratchet_keypair: &crate::KeyPair,
+) -> Result<SessionRecord> {
+    let (root_key, chain_key, pqr_key) = derive_keys(shared_secret); //
+
+    let self_session = our_identity == their_identity;
+    let pqr_state = spqr::initial_state(spqr::Params {
+        auth_key: &pqr_key,
+        version: spqr::Version::V1,
+        direction: spqr::Direction::B2A, // IMPORTANT : B2A car Bob est le receveur
+        min_version: spqr::Version::V1,
+        chain_params: spqr_chain_params(self_session), //
+    }).map_err(|e| SignalProtocolError::InvalidArgument(format!("Erreur SPQR: {e}")))?;
+
+    let session = SessionState::new(
+        CIPHERTEXT_MESSAGE_CURRENT_VERSION, //
+        our_identity,
+        their_identity,
+        &root_key,
+        alice_base_key,
+        pqr_state,
+    )
+    .with_sender_chain(our_ratchet_keypair, &chain_key); //
+
+    Ok(SessionRecord::new(session)) //
+}
+
